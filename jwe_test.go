@@ -24,6 +24,8 @@ import (
 	"crypto/x509"
 	"math/big"
 	"regexp"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -62,6 +64,29 @@ func TestCompactParseJWE(t *testing.T) {
 		if err == nil {
 			t.Error("Able to parse invalid message", msg)
 		}
+	}
+}
+
+func TestCompactParseJWETooManyPartsAllocation(t *testing.T) {
+	// A compact message with a huge number of separators must be rejected
+	// without allocating memory proportional to the number of parts.
+	msg := "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkExMjhHQ00ifQ.dGVzdA.dGVzdA.dGVzdA.dGVzdA" + strings.Repeat(".", 1<<20)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err := ParseEncrypted(msg)
+	runtime.ReadMemStats(&after)
+
+	if err == nil {
+		t.Error("Able to parse invalid message")
+	}
+
+	// Stripping whitespace copies the input once; splitting it on every
+	// separator would allocate an order of magnitude more than that.
+	allocated := after.TotalAlloc - before.TotalAlloc
+	if allocated > uint64(4*len(msg)) {
+		t.Errorf("Allocated %d bytes to reject a %d byte message", allocated, len(msg))
 	}
 }
 

@@ -19,6 +19,7 @@ package jose
 import (
 	"crypto/x509"
 	"encoding/base64"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -119,12 +120,51 @@ func TestCompactParseJWS(t *testing.T) {
 		"////.eyJhbGciOiJYWVoifQ.c2lnbmF0dXJl",
 		// Invalid header
 		"cGF5bG9hZA.cGF5bG9hZA.c2lnbmF0dXJl",
+		// Too many parts
+		"eyJhbGciOiJYWVoifQ.cGF5bG9hZA.c2lnbmF0dXJl.....................................................",
+		"eyJhbGciOiJYWVoifQ.cGF5bG9hZA.c2lnbmF0dXJl.cGF5bG9hZA.cGF5bG9hZA.cGF5bG9hZA....................",
 	}
 
 	for i := range failures {
 		_, err = ParseSigned(failures[i])
 		if err == nil {
 			t.Error("Able to parse invalid message")
+		}
+	}
+}
+
+func TestCompactParseJWSTooManyPartsAllocation(t *testing.T) {
+	// A compact message with a huge number of separators must be rejected
+	// without allocating memory proportional to the number of parts.
+	msg := "eyJhbGciOiJYWVoifQ.cGF5bG9hZA.c2lnbmF0dXJl" + strings.Repeat(".", 1<<20)
+
+	parsers := map[string]func() error{
+		"ParseSigned": func() error {
+			_, err := ParseSigned(msg)
+			return err
+		},
+		"ParseDetached": func() error {
+			_, err := ParseDetached(msg, []byte("payload"))
+			return err
+		},
+	}
+
+	for name, parse := range parsers {
+		var before, after runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&before)
+		err := parse()
+		runtime.ReadMemStats(&after)
+
+		if err == nil {
+			t.Errorf("%s: able to parse invalid message", name)
+		}
+
+		// Stripping whitespace copies the input once; splitting it on every
+		// separator would allocate an order of magnitude more than that.
+		allocated := after.TotalAlloc - before.TotalAlloc
+		if allocated > uint64(4*len(msg)) {
+			t.Errorf("%s: allocated %d bytes to reject a %d byte message", name, allocated, len(msg))
 		}
 	}
 }
